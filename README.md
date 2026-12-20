@@ -1,53 +1,100 @@
 # PIDOC: Physics-Informed Deep Operator Control
 
-> **Note:** This project grew out of a course paper for [MAE 6280](https://classes.cornell.edu/browse/roster/FA20/class/MAE/6280) and was published in [Mathematics (Zhai & Sands, 2022)](https://doi.org/10.3390/math10030453).
+Signal-encoded physics-informed deep learning and deterministic control baselines for the nonlinear van der Pol oscillator.
 
-![PIDOC schematic](/doc/PINC_schematic.jpg)
+This repository accompanies:
 
-## Overview
+1. **Manuscript:** H. Zhai and T. Sands, *Controlling Chaos in Van Der Pol Dynamics Using Signal-Encoded Deep Learning*, **Mathematics**, 10(3), 453 (2022). [DOI](https://doi.org/10.3390/math10030453) (preprint in `doc/PIDOC_manuscript.pdf` and peer-review response in `doc/Reply_Review_PIDOC_Jan21.pdf`)
+2. **Comparison Report:** H. Zhai and T. Sands, *Comparison of Physics-Informed Deep Learning and Deterministic Control Algorithms for Nonlinear Van Der Pol Dynamics Control* (2022, `doc/deep_learning_control_theory_comparison.pdf`)
 
-PIDOC uses a physics-informed neural network to control the nonlinear van der Pol oscillator by embedding the desired signal x<sub>c</sub>(t) and its second derivative ẍ<sub>c</sub>(t) directly into the training loss:
+![PIDOC schematic](doc/PINC_schematic.jpg)
 
-L = λ ∑ [(x<sub>c</sub> - x<sub>pred</sub>) + (ẍ<sub>c</sub> - ẍ<sub>pred</sub>)]² + (x<sub>pred</sub>(0) - x<sub>0</sub>)² + ∑ (x<sub>data</sub> - x<sub>pred</sub>)²
+## Problem Formulation
 
-where λ controls the strength of the target signal enforcement and x<sub>0</sub> is the initial position.
+The unforced van der Pol oscillator is governed by:
 
-## Modern PyTorch 2 Package
+ẍ − μ(1 − x²)ẋ + x = 0
 
-The repository now includes an installable PyTorch 2 and SciPy package (`pidoc/`) that replaces the legacy TensorFlow 1.15 dependency while preserving the original scripts and `.mat` data files in `vanderPol/`, `data/`, and `traditional_control_theory/`.
+PIDOC drives the state toward a circular phase-space target x<sub>D</sub>(t) = Λ sin(ωt) (with ẍ<sub>D</sub>(t) = −Λω² sin(ωt)) by embedding the control signal and initial position directly into the neural network loss:
 
-### Installation
+L = L<sub>NN</sub> + L<sub>I</sub> + λ L<sub>D</sub>
+
+where:
+
+- **Data loss (`L_NN`):** ∑ (x<sub>train</sub> − (2/Λ) x<sub>pred</sub>)² (amplitude scaling aligns desired radius Λ with the natural limit-cycle amplitude 2, reducing to (x<sub>train</sub> − x<sub>pred</sub>)² at the benchmark Λ = 2, configurable via `--amplitude-scale-mode`)
+- **Initial condition loss (`L_I`):** (x<sub>pred</sub>(0) − x<sub>0</sub>)²
+- **Control signal loss (`L_D`):** ∑ [(x<sub>D</sub> − x<sub>pred</sub>) + (ẍ<sub>D</sub> − ẍ<sub>pred</sub>)]²
+- **Lagrangian multiplier (`λ`):** controls target enforcement (`λ = 0` for pure data + IC fitting, `λ = 1` benchmark default, `λ = inf` for control-only `L_D`)
+
+For comparison with classical control theory (Section 3.2 of the comparison report), `pidoc.controllers` implements the forced van der Pol system ẍ − μ(1 − x²)ẋ + x = F(t) under three deterministic laws:
+
+- **Idealized nonlinear feed-forward (`FF`):** F<sub>FF</sub>(t) = ẍ<sub>D</sub> − μ(1 − x<sub>D</sub>²)ẋ<sub>D</sub> + x<sub>D</sub>
+- **Linearized LQR PD feedback (`FB`):** gains (K<sub>p</sub>, K<sub>d</sub>) from the continuous algebraic Riccati equation
+- **Combined control (`C`):** F<sub>C</sub>(t) = F<sub>FF</sub>(t) + F<sub>FB</sub>(t)
+
+## Benchmark Settings
+
+| Parameter | Manuscript Default | Comparison Report Sweep |
+| --- | --- | --- |
+| Time domain & samples | t ∈ [0, 30], N = 3000 (`odeint`, `rtol=1e-6`, `atol=1e-10`) | t ∈ [0, 50], N = 5000 |
+| Network architecture | 6 × 30 `tanh` MLP (Xavier normal) | 6 × 30 `tanh` MLP |
+| Desired amplitude Λ | `2` (sweep `1..5`) | `5` (sweep `1, 3, 5, 7, 9`) |
+| Nonlinearity μ | `1` (sweep `1, 3, 5, 7, 9`) | `1` (sweep `1, 3, 5, 7, 9, 10`) |
+| Initial state (x<sub>0</sub>, ẋ<sub>0</sub>) | `(1, 0)` (also `(5, 0)`, `(0, 5)`) | `(1, 0)` |
+| Lagrangian multiplier λ | `1` (sweep `0, 1, 10, 10³, ∞`) | `1` |
+| Optimizer | Adam warm-up + SciPy `L-BFGS-B` (`float64`) | `L-BFGS-B` vs Simulink / SciPy ODE |
+
+## Installation
+
+Python 3.9+ with PyTorch 2, NumPy, SciPy, and Matplotlib:
 
 ```bash
-pip install -e .
+pip install -e ".[dev]"
 ```
 
-### Quick Start
+## Quick Start
+
+Run the benchmark problem (`μ = 1, Λ = 2, I = (1, 0), 6 × 30`):
 
 ```bash
-python -m pidoc.cli --data vanderPol/train.mat --points 500 --adam-steps 300 --lbfgs-maxiter 100
+python -m pidoc.cli --data vanderPol/train.mat --points 3000 --amplitude 2.0 --adam-steps 200 --lbfgs-maxiter 1000
 ```
 
-You can also generate fresh van der Pol data with `scipy.integrate.solve_ivp` by omitting `--data`:
+Generate a fresh van der Pol trajectory and compare PIDOC against deterministic `FF`, `FB`, and `C` controllers:
 
 ```bash
-python -m pidoc.cli --mu 1.0 --points 400 --control-weight 1.0
+python -m pidoc.cli --mu 1.0 --amplitude 5.0 --t-end 30.0 --points 1000 --compare-deterministic --save-fig figures/fig4_live.png
 ```
 
-### Run Tests
+Test disturbance robustness with multiplicative Gaussian noise (Review Response Q3) or pure control-only mode (`λ = ∞`, Table 6):
+
+```bash
+python -m pidoc.cli --mu 1.0 --amplitude 2.0 --noise-level 0.10
+python -m pidoc.cli --mu 1.0 --amplitude 2.0 --control-weight inf
+```
+
+Reproduce manuscript and report figures headlessly from the archived `.mat` datasets and deterministic baselines:
+
+```bash
+python -m pidoc.plotting --figure all --out-dir figures
+```
+
+## Verification Tests
 
 ```bash
 pytest -v
 ```
 
-## Repository Layout
+## Repository Structure
 
-- `pidoc/`: modern PyTorch 2 package (`config.py`, `dynamics.py`, `models.py`, `losses.py`, `solver.py`, `cli.py`).
-- `tests/`: automated unit tests covering van der Pol integration, second-order autograd verification, loss identities, and Adam plus L-BFGS-B optimization.
-- `vanderPol/`: archival TensorFlow 1 scripts, notebook, and `.mat` training data.
-- `data/`: saved benchmark `.mat` files from the paper.
-- `traditional_control_theory/`: Simulink reference model (`VanDerPol.slx`).
-- `doc/`: manuscript and reference PDFs.
+| Path | Role |
+| --- | --- |
+| `pidoc/` | PyTorch 2 + SciPy package (`config`, `dynamics`, `models`, `losses`, `metrics`, `solver`, `controllers`, `plotting`, `cli`) |
+| `vanderPol/` | Modernized experiment scripts (`main.py`, `benchmark_main.py`, `run_vdP_mu=3.py`, `run_vdP_mu=5.py`, `data_generation.py`), PyTorch 2 Fig. 4 notebook, and training `.mat` files |
+| `tests/` | Automated CPU test suite verifying ODE integration, autograd derivatives, loss equations, amplitude scaling, deterministic `FF`/`FB`/`C` controllers, archived `.mat` metrics, and figure generation |
+| `data/` | Archived MATLAB `.mat` datasets from the manuscript and comparison report |
+| `traditional_control_theory/` | Original MATLAB Simulink reference model (`VanDerPol.slx`) |
+| `doc/` | Manuscript, comparison report, reviewer response, and PIDOC schematic |
 
 ## Citation
 

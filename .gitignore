@@ -7,3 +7,5 @@ dist/
 *.log
 prediction.txt
 .DS_Store
+
+figures/
