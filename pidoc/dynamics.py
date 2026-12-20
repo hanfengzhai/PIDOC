@@ -38,7 +38,15 @@ class VanDerPolSimulator:
         }
 
     @staticmethod
+    def _to_column_1d(arr: np.ndarray, name: str) -> np.ndarray:
+        a = np.squeeze(np.asarray(arr, dtype=np.float64))
+        if a.ndim != 1:
+            raise ValueError(f"Expected 1D array for {name!r}, got shape {arr.shape}")
+        return a.reshape(-1, 1)
+
+    @classmethod
     def load_mat_series(
+        cls,
         mat_path: str | Path,
         state_key: str | None = None,
         max_points: int | None = 3000,
@@ -46,18 +54,23 @@ class VanDerPolSimulator:
         path = Path(mat_path)
         if not path.is_file():
             raise ValueError(f"Training file not found: {path}")
-        raw = scipy.io.loadmat(str(path))
-        if "t" not in raw:
-            raise ValueError(f"Missing 't' array in {path}")
+        raw = scipy.io.loadmat(str(path), squeeze_me=True)
+        t_key = next((k for k in ("t", "t_10", "time") if k in raw), None)
+        if t_key is None:
+            raise ValueError(f"Missing time array ('t') in {path}")
         if state_key is None:
-            for candidate in ("x", "x_10"):
-                if candidate in raw:
-                    state_key = candidate
-                    break
+            state_key = next((k for k in ("x", "x_10") if k in raw), None)
         if state_key is None or state_key not in raw:
             raise ValueError(f"Could not find state array in {path}")
-        t_arr = np.asarray(raw["t"], dtype=np.float64).reshape(-1, 1)
-        x_arr = np.asarray(raw[state_key], dtype=np.float64).reshape(-1, 1)
+
+        t_arr = cls._to_column_1d(raw[t_key], t_key)
+        x_arr = cls._to_column_1d(raw[state_key], state_key)
+        if t_arr.shape != x_arr.shape:
+            raise ValueError(f"Mismatched lengths in {path}: t={t_arr.shape}, {state_key}={x_arr.shape}")
+
+        order = np.argsort(t_arr[:, 0])
+        t_arr = t_arr[order]
+        x_arr = x_arr[order]
         if max_points is not None:
             t_arr = t_arr[:max_points]
             x_arr = x_arr[:max_points]

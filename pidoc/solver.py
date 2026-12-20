@@ -57,8 +57,7 @@ class PidocSolver:
         self.model.zero_grad()
         t_req = t_tensor.detach().requires_grad_(True)
         x_pred, _, x_dd_pred = self.model.derivatives(t_req)
-        terms = self.criterion.evaluate(t_req, x_tensor, x_pred, x_dd_pred)
-        total = terms["total"]
+        total = self.criterion.evaluate(t_req, x_tensor, x_pred, x_dd_pred)["total"]
         total.backward()
         grads = [
             (p.grad.detach().cpu().numpy().ravel() if p.grad is not None else np.zeros(p.numel()))
@@ -76,7 +75,8 @@ class PidocSolver:
         x_tensor = torch.from_numpy(x_arr).to(self.device)
 
         initial_loss, _ = self._loss_and_grad(t_tensor, x_tensor)
-        final_loss = initial_loss
+        best_loss = initial_loss
+        best_vec = self._pack_parameters()
 
         if self.config.adam_steps > 0:
             optimizer = torch.optim.Adam(self.model.parameters(), lr=self.config.adam_lr)
@@ -87,7 +87,10 @@ class PidocSolver:
                 loss = self.criterion.evaluate(t_req, x_tensor, x_pred, x_dd_pred)["total"]
                 loss.backward()
                 optimizer.step()
-                final_loss = float(loss.detach().cpu().item())
+                cur_loss = float(loss.detach().cpu().item())
+                if np.isfinite(cur_loss) and cur_loss < best_loss:
+                    best_loss = cur_loss
+                    best_vec = self._pack_parameters()
 
         if self.config.lbfgs_maxiter > 0:
             def objective(vec: np.ndarray) -> tuple[float, np.ndarray]:
@@ -96,19 +99,21 @@ class PidocSolver:
 
             opt_res = minimize(
                 objective,
-                self._pack_parameters(),
+                best_vec,
                 method="L-BFGS-B",
                 jac=True,
                 options={"maxiter": self.config.lbfgs_maxiter},
             )
-            self._unpack_parameters(opt_res.x)
-            final_loss = float(opt_res.fun)
+            if np.isfinite(opt_res.fun) and float(opt_res.fun) <= best_loss:
+                best_loss = float(opt_res.fun)
+                best_vec = np.asarray(opt_res.x, dtype=np.float64)
 
+        self._unpack_parameters(best_vec)
         x_pred_np = self.predict(t_arr)
         x_target_np = self.config.target.amplitude * np.sin(self.config.target.omega * t_arr)
         return PidocResult(
             initial_loss=initial_loss,
-            final_loss=final_loss,
+            final_loss=best_loss,
             t=t_arr,
             x_pred=x_pred_np,
             x_target=x_target_np,
@@ -120,3 +125,43 @@ class PidocSolver:
         with torch.no_grad():
             t_tensor = torch.from_numpy(t_arr).to(self.device)
             return self.model(t_tensor).cpu().numpy()
+
+
+class DeepvdP:
+    """Backward-compatible adapter matching vanderPol/main.py in PyTorch 2."""
+
+    def __init__(
+        self,
+        x: np.ndarray,
+        t: np.ndarray,
+        layers: list[int] | tuple[int, ...],
+        control_weight: float = 1.0,
+        device: str = "auto",
+    ) -> None:
+        self.t = np.asarray(t, dtype=np.float64).reshape(-1, 1)
+        self.x = np.asarray(x, dtype=np.float64).reshape(-1, 1)
+        hidden = tuple(int(w) for w in layers[1:-1]) if len(layers) > 2 else (30,)
+        t0_idx = int(np.argmin(self.t))
+        self.base_config = PidocConfig(
+            hidden_layers=hidden,
+            control_weight=control_weight,
+            initial_position=float(self.x[t0_idx, 0]),
+            adam_steps=0,
+            lbfgs_maxiter=0,
+            device=device,
+        )
+        self.solver = PidocSolver(self.base_config, float(self.t.min()), float(self.t.max()))
+
+    def train(self, n_iter: int = 200, adam_steps: int = 50) -> PidocResult:
+        self.solver.config = PidocConfig(
+            hidden_layers=self.base_config.hidden_layers,
+            control_weight=self.base_config.control_weight,
+            initial_position=self.base_config.initial_position,
+            adam_steps=int(adam_steps),
+            lbfgs_maxiter=int(n_iter),
+            device=self.base_config.device,
+        )
+        return self.solver.fit(self.t, self.x)
+
+    def predict(self, t_star: np.ndarray) -> np.ndarray:
+        return self.solver.predict(t_star)

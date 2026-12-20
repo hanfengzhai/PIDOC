@@ -37,7 +37,8 @@ class PidocLoss:
     ) -> dict[str, torch.Tensor]:
         x_c, x_dd_c = self.target_signals(t)
         control_residual = (x_c - x_pred) + (x_dd_c - x_dd_pred)
-        ic_residual = x_pred[0] - self.initial_position
+        t0_idx = int(torch.argmin(t.detach()).item())
+        ic_residual = x_pred[t0_idx] - self.initial_position
 
         loss_control = torch.sum(control_residual ** 2)
         loss_ic = torch.sum(ic_residual ** 2)
